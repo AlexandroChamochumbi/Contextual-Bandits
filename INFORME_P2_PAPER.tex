@@ -1,0 +1,405 @@
+\documentclass[12pt,a4paper]{article}
+
+% --- Paquetes Recomendados ---
+\usepackage[utf8]{inputenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath, amsfonts, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs} % Tablas estilo académico
+\usepackage{geometry}
+\geometry{top=3cm, bottom=3cm, left=2.5cm, right=2.5cm}
+\usepackage{hyperref}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{float} % Para fijar imágenes con [H]
+\usepackage{enumerate}
+
+% Configuración de hipervínculos
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    filecolor=magenta,      
+    urlcolor=cyan,
+    citecolor=black,
+}
+
+% --- Títulos y Secciones ---
+\titleformat{\section}{\normalfont\Large\bfseries}{\thesection}{1em}{}
+\titleformat{\subsection}{\normalfont\large\bfseries}{\thesubsection}{1em}{}
+
+% ======================================================
+% INICIO DEL DOCUMENTO
+% ======================================================
+\begin{document}
+
+% --- PORTADA ---
+\begin{titlepage}
+    \centering
+    \vspace*{1cm}
+    % Si no tienes el logo, comenta la siguiente línea con un %
+    %{\includegraphics[width=0.4\textwidth]{imagen/utec.png}\par} 
+    \vspace{1cm}
+    {\scshape\Large Universidad de Ingeniería y Tecnología - UTEC \par}
+    \vspace{1.5cm}
+    {\bfseries\huge Proyecto 2: Sistema de Soporte a Decisiones Secuenciales con Deep Reinforcement Learning \par}
+    \vspace{0.5cm}
+    {\Large Opción 1: E-commerce (Contextual Bandits) \par}
+    \vfill
+    {\Large\itshape Aprendizaje por Refuerzo (2026-I) \par}
+    \vfill
+    \begin{flushright}
+        \Large
+        Integrantes:\\
+        Velo Poma, Josue Nehemias\\
+        Morales Panitz, John Alexander\\
+        Chamochumbi Gutierrez, Alexandro Martin\\
+        \vspace{0.5cm}
+        Profesor: Lovon Ramos, Percy Wilianson
+    \end{flushright}
+    \vfill
+    {\large \today \par}
+\end{titlepage}
+
+% --- ÍNDICE ---
+\tableofcontents
+\newpage
+
+\section*{Resumen (Abstract)}
+\addcontentsline{toc}{section}{Resumen (Abstract)}
+
+Este informe presenta un sistema de soporte a decisiones para recomendación de anuncios en comercio electrónico usando \textit{Contextual Bandits} con aproximación neuronal. A diferencia del enfoque tabular de la primera parte del proyecto, donde cada anuncio se modelaba con una probabilidad de clic fija, el presente trabajo introduce un espacio de estados contextual compuesto por variables demográficas, temporales, conductuales, de dispositivo y de interés de usuario. El agente propuesto, denominado \textit{Neural Contextual Bandit}, estima directamente $\mathbb{E}[R_t \mid s_t,a_t]$ mediante una red neuronal multicapa entrenada con retroalimentación parcial y memoria de repetición (\textit{Replay Buffer}).
+
+Los experimentos fueron ejecutados sobre un entorno simulado de e-commerce con $800$ rondas por semilla y $3$ semillas independientes. Los resultados muestran que el agente neuronal alcanzó una recompensa acumulada media de $217.667$, un CTR medio de $0.2721$ y un regret contextual acumulado de $186.999$. Frente al baseline tabular $\epsilon$-greedy, el modelo neuronal obtuvo una mejora de $51.51\%$ en recompensa acumulada, una mejora de $51.50\%$ en CTR y una reducción de $30.03\%$ en regret. Estos resultados evidencian que la incorporación de contexto permite una política de recomendación personalizada y superior a las estrategias no contextuales.
+
+\section{Introducción}
+
+Los sistemas modernos de e-commerce dependen de la capacidad de recomendar anuncios, productos o promociones de manera personalizada. En este escenario, cada interacción con un usuario puede interpretarse como una decisión secuencial: el sistema observa un perfil de usuario, selecciona un anuncio y recibe una señal de recompensa, típicamente un clic o una conversión. El objetivo no es únicamente maximizar el número de clics inmediatos, sino aprender progresivamente qué anuncios funcionan mejor para distintos segmentos de usuarios.
+
+En la primera parte del proyecto se estudió el problema mediante un \textit{Multi-Armed Bandit} tabular con recompensas Bernoulli. Dicho enfoque considera que cada brazo o anuncio posee una probabilidad de éxito fija $P(R=1\mid A=a)$, independiente del usuario. Esta formulación es útil para introducir el dilema exploración-explotación, pero resulta limitada en un entorno real: un anuncio de videojuegos puede ser altamente relevante para un usuario joven en dispositivo móvil durante la noche, mientras que un anuncio de electrodomésticos puede ser más adecuado para un usuario con mayor ingreso, interés previo en hogar y navegación desde escritorio.
+
+Por ello, este proyecto extiende el modelo hacia un \textit{Contextual Bandit}, donde la probabilidad de recompensa depende tanto del anuncio elegido como del contexto observado. Formalmente, se busca aprender una política
+\[
+\pi: \mathcal{S} \rightarrow \mathcal{A},
+\]
+capaz de seleccionar el anuncio más conveniente para cada usuario. La hipótesis central es que una red neuronal puede generalizar sobre el espacio de estados continuo y multidimensional, superando a estrategias tabulares que solo estiman una media global por anuncio.
+
+El objetivo del trabajo es diseñar, implementar y evaluar un agente de Deep Reinforcement Learning para recomendación contextual de anuncios. La evaluación se realiza comparando el agente neuronal contra baselines no contextuales: selección aleatoria, mejor anuncio global fijo y $\epsilon$-greedy tabular inspirado en la Parte 1.
+
+\section{Modelado de Decisión (MDP Contextual)}
+
+\subsection{Formulación general}
+
+El problema se modela como un \textit{Contextual Bandit}, que puede verse como un caso particular de un Proceso de Decisión de Markov con horizonte unitario por interacción. Se define la tupla:
+\[
+\mathcal{M} = \left(\mathcal{S}, \mathcal{A}, \mathcal{R}, P, \rho\right),
+\]
+donde $\mathcal{S}$ es el espacio de estados o contextos de usuario, $\mathcal{A}$ es el conjunto discreto de anuncios, $\mathcal{R}$ es el espacio de recompensas, $P(R_t \mid s_t,a_t)$ es la distribución de recompensa condicionada al contexto y a la acción, y $\rho(s)$ es la distribución generadora de usuarios.
+
+A diferencia de un MDP clásico, en este caso la transición hacia el siguiente estado no depende de la acción actual:
+\[
+s_{t+1} \sim \rho(\mathcal{S}).
+\]
+Esta suposición representa tráfico entrante de usuarios independientes: mostrar un anuncio a un usuario no determina directamente el perfil del siguiente usuario que llega al sistema.
+
+\subsection{Espacio de estados}
+
+Cada estado $s_t \in \mathcal{S}$ representa el contexto de un usuario en una visita de e-commerce. El vector implementado posee $16$ dimensiones:
+\[
+s_t =
+\left[
+\text{edad},\ \text{ingreso},\ \text{fidelidad},\ \text{recencia},\
+\sin(h),\ \cos(h),\ \text{finSemana},\
+\mathbf{d},\ \mathbf{c}
+\right],
+\]
+donde $\mathbf{d}$ es un vector one-hot de dispositivo y $\mathbf{c}$ es un vector one-hot de categoría de interés previa. En la implementación, las categorías consideradas son \textit{electronics}, \textit{fashion}, \textit{home}, \textit{sports}, \textit{beauty} y \textit{gaming}. Los dispositivos son \textit{desktop}, \textit{mobile} y \textit{tablet}.
+
+El uso de $\sin(h)$ y $\cos(h)$ permite representar la hora del día de manera cíclica. Esto evita introducir una discontinuidad artificial entre las 23:00 y las 00:00, que en términos de comportamiento de usuario suelen ser horarios cercanos.
+
+\subsection{Espacio de acciones}
+
+El conjunto de acciones $\mathcal{A}$ está compuesto por seis anuncios:
+\[
+\mathcal{A} = \{0,1,2,3,4,5\}.
+\]
+Cada acción corresponde a una campaña publicitaria con un perfil latente distinto: electrónica premium, moda en promoción, hogar inteligente, deportes, belleza y videojuegos. La política del agente selecciona una acción $a_t \in \mathcal{A}$ tras observar el contexto $s_t$.
+
+\subsection{Función de recompensa}
+
+La recompensa observada es binaria:
+\[
+R_t =
+\begin{cases}
+1, & \text{si el usuario hace clic en el anuncio},\\
+0, & \text{en caso contrario}.
+\end{cases}
+\]
+La distribución de recompensa está dada por:
+\[
+R_t \sim \text{Bernoulli}\left(p_{a_t}(s_t)\right),
+\]
+donde
+\[
+p_a(s) = P(R=1\mid S=s,A=a).
+\]
+Por tanto, la recompensa esperada para una decisión específica es:
+\[
+\mathbb{E}[R_t \mid s_t,a_t] = p_{a_t}(s_t).
+\]
+
+En el entorno simulado, $p_a(s)$ es una función no lineal que combina afinidad de categoría, ajuste demográfico, dispositivo, horario, fidelidad, recencia e interacciones entre variables. Esta estructura permite que el anuncio óptimo cambie de un usuario a otro.
+
+\subsection{Regret contextual}
+
+La métrica de regret debe adaptarse al contexto. En un MAB tabular clásico, el regret se calcula contra el mejor brazo fijo. En este proyecto, el mejor anuncio depende del usuario observado. Por ello, se define el regret instantáneo esperado como:
+\[
+\Delta_t =
+\max_{a \in \mathcal{A}} p_a(s_t) - p_{a_t}(s_t).
+\]
+El regret acumulado hasta el tiempo $T$ es:
+\[
+\text{Regret}(T) =
+\sum_{t=1}^{T}
+\left[
+\max_{a \in \mathcal{A}} p_a(s_t) - p_{a_t}(s_t)
+\right].
+\]
+Esta formulación compara cada acción tomada contra el anuncio óptimo para ese usuario específico, lo cual es esencial para evaluar personalización.
+
+\section{Metodología e Implementación}
+
+\subsection{Agente Neural Contextual Bandit}
+
+El agente principal utiliza una red neuronal para aproximar la función de CTR esperado. La red recibe el contexto $s_t$ y produce un logit por cada acción:
+\[
+f_{\theta}(s_t) =
+\left[z_0,z_1,\ldots,z_{|\mathcal{A}|-1}\right].
+\]
+La estimación de CTR para el anuncio $a$ se obtiene mediante:
+\[
+\hat{p}_{\theta}(R=1\mid s_t,a) = \sigma(z_a),
+\]
+donde $\sigma(\cdot)$ es la función sigmoide.
+
+La arquitectura implementada fue:
+\[
+16 \rightarrow 128 \rightarrow 64 \rightarrow 6.
+\]
+Cada capa oculta utiliza normalización por capa, activación ReLU y \textit{dropout}. La salida tiene seis unidades, una por anuncio. Esta arquitectura permite compartir representación entre acciones y aprender patrones no lineales sobre el espacio contextual.
+
+\subsection{Entrenamiento con retroalimentación parcial}
+
+En un problema de bandits, el agente solo observa la recompensa del anuncio que eligió. No observa las recompensas contrafactuales de los anuncios no mostrados. Por ello, la pérdida se calcula únicamente sobre el logit asociado a la acción seleccionada:
+\[
+\mathcal{L}(\theta)
+=
+\text{BCEWithLogitsLoss}(z_{a_t}, r_t).
+\]
+Esta decisión metodológica es importante porque evita entrenar la red con etiquetas inexistentes para acciones no ejecutadas.
+
+\subsection{Replay Buffer}
+
+El agente almacena transiciones de la forma:
+\[
+(s_t,a_t,r_t)
+\]
+en una memoria de repetición. En cada actualización, se muestrean minibatches aleatorios para entrenar la red. El \textit{Replay Buffer} estabiliza el aprendizaje, reduce correlaciones temporales y permite reutilizar experiencias previas mientras la política cambia.
+
+\subsection{Exploración y explotación}
+
+La política de selección combina explotación de las predicciones de la red con exploración $\epsilon$-greedy. En cada paso:
+\[
+a_t =
+\begin{cases}
+\text{acción aleatoria}, & \text{con probabilidad } \epsilon_t,\\
+\arg\max_a \hat{p}_{\theta}(R=1\mid s_t,a), & \text{con probabilidad } 1-\epsilon_t.
+\end{cases}
+\]
+El parámetro de exploración decae con el tiempo:
+\[
+\epsilon_t = \max(\epsilon_{\min}, \epsilon_0 \lambda^t).
+\]
+En la implementación se utilizó $\epsilon_0=0.60$, $\epsilon_{\min}=0.03$ y $\lambda=0.9975$. Además, se incorporó una aproximación de incertidumbre mediante Monte Carlo Dropout, usando el puntaje:
+\[
+\text{score}_a(s) =
+\mathbb{E}\left[\hat{p}_{\theta}(R=1\mid s,a)\right]
++
+\beta\ \text{Std}\left[\hat{p}_{\theta}(R=1\mid s,a)\right].
+\]
+Esto favorece anuncios con alto CTR estimado o con alta incertidumbre predictiva.
+
+\section{Entorno de Simulación}
+
+El entorno fue implementado en \texttt{env/contextual\_env.py}. En cada ronda se genera un usuario sintético con atributos plausibles para e-commerce. La edad se muestrea a partir de segmentos poblacionales, el ingreso se correlaciona parcialmente con la edad, la fidelidad se simula con una distribución Beta y la recencia captura intención reciente de compra. El dispositivo depende de la hora, edad y fin de semana; por ejemplo, se incrementa la probabilidad de navegación móvil durante horarios nocturnos.
+
+La categoría de interés previa se genera con una distribución dependiente del perfil del usuario. Por ejemplo, usuarios jóvenes en horarios nocturnos presentan mayor probabilidad de interés en videojuegos, mientras que usuarios con mayor ingreso y navegación de escritorio pueden mostrar mayor afinidad por electrónica. Este diseño introduce heterogeneidad realista y hace que el anuncio óptimo no sea fijo.
+
+La probabilidad real de clic combina efectos aditivos y no lineales:
+\[
+p_a(s) =
+\sigma\left(
+b_a
++ f_{\text{categoria}}(s,a)
++ f_{\text{edad}}(s,a)
++ f_{\text{ingreso}}(s,a)
++ f_{\text{dispositivo}}(s,a)
++ f_{\text{conducta}}(s,a)
++ f_{\text{tiempo}}(s,a)
++ f_{\text{interacciones}}(s,a)
+\right).
+\]
+Esta función permanece oculta para el agente y solo se usa para muestrear recompensas y calcular el regret contextual esperado.
+
+\section{Resultados y Análisis}
+
+\subsection{Configuración experimental}
+
+Los experimentos reportados se ejecutaron con $T=800$ rondas por semilla, $3$ semillas independientes y $2000$ muestras auxiliares para estimar el mejor anuncio global fijo. Se compararon cuatro políticas:
+
+\begin{enumerate}
+    \item \textbf{Random}: selecciona anuncios uniformemente.
+    \item \textbf{FixedBestGlobal}: selecciona siempre el anuncio con mayor CTR promedio estimado.
+    \item \textbf{TabularEpsilonGreedy}: baseline inspirado en la Parte 1, ignora el contexto y actualiza una media por anuncio.
+    \item \textbf{NeuralContextualBandit}: agente propuesto, usa el vector contextual y una red neuronal.
+\end{enumerate}
+
+\subsection{Comparación cuantitativa}
+
+La Tabla \ref{tab:resultados} resume los resultados obtenidos. Se observa que el agente neuronal supera a todos los baselines en recompensa acumulada, CTR y regret contextual.
+
+\begin{table}[H]
+\centering
+\caption{Comparación de rendimiento en el entorno contextual de e-commerce.}
+\label{tab:resultados}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Agente} & \textbf{Recompensa} & \textbf{Regret} & \textbf{CTR} & \textbf{Eficiencia} \\
+\midrule
+Neural Contextual Bandit & 217.667 & 186.999 & 0.2721 & 0.5226 \\
+Fixed Best Global & 173.333 & 232.855 & 0.2167 & 0.4162 \\
+Tabular $\epsilon$-Greedy & 143.667 & 267.269 & 0.1796 & 0.3449 \\
+Random & 136.667 & 267.820 & 0.1708 & 0.3281 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+El resultado principal es la mejora del agente neuronal frente al baseline tabular. En términos relativos, el \textit{Neural Contextual Bandit} obtuvo $51.51\%$ más recompensa acumulada, $51.50\%$ mayor CTR y $30.03\%$ menor regret contextual que $\epsilon$-greedy tabular. Esta diferencia es consistente con la hipótesis del proyecto: cuando la recompensa depende del contexto, aprender una media global por anuncio es insuficiente.
+
+\subsection{Curvas de recompensa acumulada}
+
+La Figura \ref{fig:reward} muestra la recompensa acumulada por agente. El agente neuronal presenta una pendiente superior conforme avanza el entrenamiento, lo que indica que sus decisiones producen más clics por unidad de tiempo. Al inicio, su rendimiento puede verse afectado por la exploración y por la falta de historial suficiente; sin embargo, conforme el \textit{Replay Buffer} acumula experiencias, la red aprende relaciones entre contexto y anuncio.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{results/cumulative_reward.png}
+    \caption{Recompensa acumulada por agente. El Neural Contextual Bandit alcanza mayor acumulación de clics al aprovechar información contextual.}
+    \label{fig:reward}
+\end{figure}
+
+\subsection{Regret contextual acumulado}
+
+La Figura \ref{fig:regret} reporta el regret esperado acumulado. Esta métrica es más informativa que la recompensa observada porque compara cada decisión contra el anuncio óptimo para el usuario específico de esa ronda. El agente neuronal obtiene la curva de regret más baja, lo que significa que sus acciones se aproximan mejor al óptimo contextual.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{results/cumulative_expected_regret.png}
+    \caption{Regret contextual esperado acumulado. La reducción de regret evidencia que el agente neuronal aprende una política personalizada.}
+    \label{fig:regret}
+\end{figure}
+
+El baseline \textit{FixedBestGlobal} tiene menor regret que Random porque explota el anuncio con mejor desempeño promedio, pero sigue siendo limitado. Un único anuncio global no puede ser óptimo simultáneamente para usuarios con intereses y dispositivos distintos. El baseline tabular $\epsilon$-greedy también ignora el contexto, por lo que converge hacia una recomendación promedio y no hacia una política personalizada.
+
+\subsection{CTR durante el aprendizaje}
+
+La Figura \ref{fig:ctr} muestra el CTR suavizado. El Neural Contextual Bandit alcanza el mayor CTR promedio final ($0.2721$), mientras que el tabular $\epsilon$-greedy obtiene $0.1796$. Esta diferencia es relevante desde una perspectiva de negocio: en sistemas de publicidad digital, incrementos sostenidos de CTR pueden traducirse en mayor tráfico, mayor conversión y mejor asignación de presupuesto publicitario.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{results/rolling_ctr.png}
+    \caption{CTR suavizado durante el entrenamiento. El agente neuronal obtiene mayor tasa de clics al aprender dependencias entre perfiles de usuario y anuncios.}
+    \label{fig:ctr}
+\end{figure}
+
+\subsection{Evidencia de personalización}
+
+La Figura \ref{fig:policy} presenta la distribución de anuncios seleccionados por categoría de interés para el agente neuronal. Esta visualización es clave porque muestra que la política no se reduce a seleccionar siempre el mismo anuncio. Por el contrario, el agente adapta sus decisiones según la categoría observada en el estado.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.85\textwidth]{results/neural_policy_by_category.png}
+    \caption{Distribución de anuncios seleccionados por categoría de interés para el Neural Contextual Bandit. La variación por categoría muestra comportamiento personalizado.}
+    \label{fig:policy}
+\end{figure}
+
+Desde el punto de vista de aprendizaje automático, esta adaptación ocurre porque la red aproxima una función:
+\[
+f_{\theta}: \mathcal{S} \rightarrow \mathbb{R}^{|\mathcal{A}|},
+\]
+en lugar de mantener un escalar por anuncio. Así, el modelo comparte parámetros entre usuarios similares y puede generalizar a combinaciones de atributos no observadas frecuentemente.
+
+\subsection{Discusión: por qué la red supera al método tabular}
+
+El método tabular estima:
+\[
+Q(a) \approx \mathbb{E}_{s \sim \rho}\left[p_a(s)\right].
+\]
+Esta cantidad representa el CTR promedio de un anuncio sobre toda la población. Sin embargo, el objetivo real en recomendación contextual es:
+\[
+\arg\max_{a \in \mathcal{A}} p_a(s_t),
+\]
+que depende de cada usuario. Por tanto, el tabular puede elegir bien para el usuario promedio, pero mal para segmentos específicos.
+
+El problema se agrava si se intenta discretizar el estado. Con apenas $5$ bins de edad, $5$ de ingreso, $5$ de fidelidad, $5$ de recencia, $6$ franjas horarias, $2$ valores de fin de semana, $3$ dispositivos y $6$ categorías, se tendrían:
+\[
+5 \times 5 \times 5 \times 5 \times 6 \times 2 \times 3 \times 6 = 135000
+\]
+estados discretos. Con $6$ acciones, la tabla requeriría $810000$ estimaciones. Muchas celdas tendrían pocos datos, lo cual produciría alta varianza y aprendizaje lento.
+
+La red neuronal evita esta explosión combinatoria mediante generalización funcional. Por ejemplo, si aprende que usuarios móviles nocturnos responden mejor a promociones rápidas, puede transferir esa regularidad a varios perfiles cercanos sin haber observado todas las combinaciones posibles. Este es el beneficio central del uso de Deep Learning en el proyecto.
+
+\section{Conclusiones y Trabajo Futuro}
+
+Este proyecto demostró que un sistema de recomendación de anuncios para e-commerce puede beneficiarse significativamente de incorporar contexto en la toma de decisiones. El agente \textit{Neural Contextual Bandit} superó a Random, al mejor anuncio global fijo y al baseline tabular $\epsilon$-greedy en las tres métricas principales: recompensa acumulada, CTR y regret contextual.
+
+La conclusión técnica más importante es que el enfoque tabular de la Parte 1 deja de ser suficiente cuando el espacio de estados crece y la recompensa depende del usuario. En ese caso, estimar una media por anuncio equivale a ignorar información crítica. En cambio, una red neuronal puede aproximar $\mathbb{E}[R_t\mid s_t,a_t]$, compartir parámetros entre segmentos y aprender una política personalizada.
+
+Como trabajo futuro, se proponen las siguientes extensiones:
+\begin{enumerate}
+    \item Implementar \textit{NeuralUCB} para incorporar intervalos de confianza más fundamentados.
+    \item Evaluar \textit{Thompson Sampling} contextual con aproximaciones bayesianas.
+    \item Incorporar recompensas monetarias, como valor esperado de compra, y no solo clics.
+    \item Agregar restricciones de presupuesto por campaña publicitaria.
+    \item Extender el entorno con fatiga publicitaria y efectos de largo plazo.
+    \item Evaluar métodos de \textit{off-policy evaluation} sobre logs históricos reales.
+\end{enumerate}
+
+En síntesis, el proyecto cumple el objetivo de construir un sistema de soporte a decisiones secuenciales con Deep Reinforcement Learning, mostrando de manera cuantitativa y visual que la personalización contextual reduce regret y mejora el CTR frente a estrategias estáticas o tabulares.
+
+% --- REFERENCIAS ---
+\begin{thebibliography}{9}
+
+\bibitem{sutton2018}
+R. S. Sutton and A. G. Barto,
+\textit{Reinforcement Learning: An Introduction},
+2nd ed. Cambridge, MA, USA: MIT Press, 2018.
+
+\bibitem{li2010}
+L. Li, W. Chu, J. Langford, and R. E. Schapire,
+``A contextual-bandit approach to personalized news article recommendation,''
+in \textit{Proceedings of the 19th International Conference on World Wide Web},
+2010, pp. 661--670.
+
+\bibitem{auer2002}
+P. Auer, N. Cesa-Bianchi, and P. Fischer,
+``Finite-time analysis of the multiarmed bandit problem,''
+\textit{Machine Learning}, vol. 47, no. 2--3, pp. 235--256, 2002.
+
+\bibitem{zhou2020}
+D. Zhou, L. Li, and Q. Gu,
+``Neural contextual bandits with UCB-based exploration,''
+in \textit{Proceedings of the 37th International Conference on Machine Learning},
+2020, pp. 11492--11502.
+
+\end{thebibliography}
+\end{document}

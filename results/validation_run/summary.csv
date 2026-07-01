@@ -1,0 +1,5 @@
+Agent,Mean_Cum_Reward,Std_Cum_Reward,Mean_Cum_Regret,Std_Cum_Regret,Mean_CTR,Mean_Oracle_CTR,CTR_Efficiency
+NeuralContextualBandit,217.667,12.662,186.999,17.056,0.2721,0.5206,0.5226
+FixedBestGlobal(ad=5),173.333,11.06,232.855,5.793,0.2167,0.5206,0.4162
+TabularEpsilonGreedy(eps=0.1),143.667,23.502,267.269,17.269,0.1796,0.5206,0.3449
+Random,136.667,2.887,267.82,4.592,0.1708,0.5206,0.3281
